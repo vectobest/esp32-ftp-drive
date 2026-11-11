@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+firmware/ESP32_NAS_Server/config.h
+.DS_Store
+# local deployment secrets (docker compose reads ./.env)
+/.env
+*.log

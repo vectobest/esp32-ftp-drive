@@ -1,0 +1,15 @@
+{
+  "name": "esp32-ftp-drive",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Personal NAS: ESP32-S3 + microSD over FTP, Node/Express gateway, React web UI",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "start": "NODE_ENV=production npm --prefix backend start",
+    "check:device": "npm --prefix backend run check:device",
+    "check": "npm --prefix backend run check && npm --prefix frontend run build"
+  }
+}

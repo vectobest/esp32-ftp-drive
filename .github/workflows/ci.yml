@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (syntax + smoke test)
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npm run check
+        working-directory: backend
+      - name: Start server and hit the public endpoints
+        working-directory: backend
+        env:
+          MONGODB_URI: mongodb://127.0.0.1:27017/ci
+          JWT_SECRET: ci-only-not-a-secret
+          DEVICE_API_KEY: ci
+          FTP_USER: ci
+          FTP_PASSWORD: ci
+          DEVICE_HOST: 127.0.0.1
+          PORT: 5050
+        run: |
+          node src/server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:5050/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:5050/api/auth/config
+          # Protected routes must refuse anonymous requests
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5050/api/files)" = "401"
+          # First account can be created, and with no board the device must be reported offline, not faked
+          TOKEN=$(curl -sf -X POST http://127.0.0.1:5050/api/auth/register -H 'content-type: application/json' \
+            -d '{"name":"CI","email":"ci@example.com","password":"ci-password-123"}' | node -pe 'JSON.parse(require("fs").readFileSync(0)).data.token')
+          curl -sf http://127.0.0.1:5050/api/device/status -H "Authorization: Bearer $TOKEN" | grep -q '"connected":false'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5050/api/device/storage -H "Authorization: Bearer $TOKEN")" = "503"
+          cat server.log
+
+  frontend:
+    name: Frontend (build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+
+  docker:
+    name: Docker image (build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t esp32-ftp-drive:ci .
+
+  firmware:
+    name: Firmware (compile for ESP32-S3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-${{ hashFiles('.github/workflows/ci.yml') }}
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install SimpleFTPServer ArduinoJson
+      - name: Compile
+        run: |
+          cp firmware/ESP32_NAS_Server/config.example.h firmware/ESP32_NAS_Server/config.h
+          FQBN="esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=default"
+          arduino-cli compile --fqbn "$FQBN" firmware/SD_SelfTest
+          arduino-cli compile --fqbn "$FQBN" \
+            --build-property "compiler.cpp.extra_flags=-DDEFAULT_STORAGE_TYPE_ESP32=5" \
+            firmware/ESP32_NAS_Server

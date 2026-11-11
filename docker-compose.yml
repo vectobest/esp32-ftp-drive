@@ -1,0 +1,43 @@
+# Home deployment. Run on a computer that is on the same Wi-Fi/LAN as the ESP32.
+#   docker compose up -d --build                 # app + database on http://<this-computer>:5050
+#   docker compose --profile tunnel up -d        # also start the Cloudflare Tunnel (public HTTPS)
+# Settings come from backend/.env (copy backend/.env.example). Secrets never go into this file.
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    image: esp32-ftp-drive:latest
+    restart: unless-stopped
+    env_file: backend/.env
+    environment:
+      NODE_ENV: production
+      PORT: "5050"
+      MONGODB_URI: mongodb://mongo:27017/esp32_ftp_drive
+    ports:
+      - "5050:5050"
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}   # set in ./.env (next to this file); see docs/deployment.md
+    depends_on:
+      - app
+
+volumes:
+  mongo-data:
